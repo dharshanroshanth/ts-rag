@@ -19,6 +19,7 @@ export interface SearchOptions {
   vectorWeight?: number;
   minScore?: number;
   minLexicalScore?: number;
+  minMatchedTerms?: number;
   minDenseFallback?: number;
 }
 
@@ -26,6 +27,7 @@ const STOPWORDS = new Set([
   'the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'can', 'her', 'was', 'one', 'our',
   'out', 'has', 'had', 'how', 'what', 'when', 'where', 'which', 'who', 'why', 'this', 'that',
   'with', 'from', 'into', 'your', 'does', 'must', 'used', 'using', 'ts', 'md', 'py',
+  'is', 'in', 'on', 'to', 'of', 'as', 'at', 'by', 'or', 'an', 'it', 'be', 'do', 'if',
 ]);
 
 export function tokenizeForSearch(text: string): string[] {
@@ -43,9 +45,12 @@ export function tokenizeForSearch(text: string): string[] {
   return out;
 }
 
-function computeBm25Scores(queryTokens: string[], docs: string[]): number[] {
+function computeBm25Scores(
+  queryTokens: string[],
+  docs: string[],
+): Array<{ score: number; matchedTerms: number }> {
   if (queryTokens.length === 0 || docs.length === 0) {
-    return docs.map(() => 0);
+    return docs.map(() => ({ score: 0, matchedTerms: 0 }));
   }
   const uniqueQuery = [...new Set(queryTokens)];
   const tokenizedDocs = docs.map((d) => tokenizeForSearch(d));
@@ -64,21 +69,23 @@ function computeBm25Scores(queryTokens: string[], docs: string[]): number[] {
   }
 
   return tokenizedDocs.map((dt) => {
-    if (dt.length === 0) return 0;
+    if (dt.length === 0) return { score: 0, matchedTerms: 0 };
     const tf = new Map<string, number>();
     for (const t of dt) tf.set(t, (tf.get(t) ?? 0) + 1);
 
     let score = 0;
+    let matchedTerms = 0;
     for (const qt of uniqueQuery) {
       const freq = tf.get(qt) ?? 0;
       if (freq === 0) continue;
+      matchedTerms += 1;
       const docFreq = df.get(qt) ?? 0;
       const idf = Math.log(1 + (docs.length - docFreq + 0.5) / (docFreq + 0.5));
       const denom = freq + k1 * (1 - b + b * (dt.length / Math.max(1, avgLen)));
       score += idf * ((freq * (k1 + 1)) / denom);
     }
     // Bounded saturation keeps irrelevant docs near 0 instead of inflating by max-norm.
-    return score / (score + 2.0);
+    return { score: score / (score + 2.0), matchedTerms };
   });
 }
 
@@ -208,15 +215,16 @@ export class VectorStore {
     const vectorWeight = options.vectorWeight ?? 0.55;
     const minScore = options.minScore ?? 0;
     const minLexicalScore = options.minLexicalScore ?? 0;
+    const minMatchedTerms = options.minMatchedTerms ?? 0;
     const minDenseFallback = options.minDenseFallback ?? 1.0;
 
-    const lexicalScores =
+    const lexicalResults =
       mode === 'hybrid' && queryText
         ? computeBm25Scores(
             tokenizeForSearch(queryText),
             rows.map((r) => `${r.file_path}\n${r.content}`),
           )
-        : rows.map(() => 0);
+        : rows.map(() => ({ score: 0, matchedTerms: 0 }));
 
     const scored: RankedChunk[] = [];
     for (let i = 0; i < rows.length; i++) {
@@ -225,14 +233,14 @@ export class VectorStore {
         0,
         cosineSimilarity(queryEmbedding, JSON.parse(r.embedding_json) as number[]),
       );
-      const lexical = lexicalScores[i] ?? 0;
+      const lex = lexicalResults[i] ?? { score: 0, matchedTerms: 0 };
       const score =
-        mode === 'hybrid' ? vectorWeight * dense + (1 - vectorWeight) * lexical : dense;
+        mode === 'hybrid' ? vectorWeight * dense + (1 - vectorWeight) * lex.score : dense;
 
       const passesLexicalOrDenseFallback =
         mode !== 'hybrid' ||
-        minLexicalScore <= 0 ||
-        lexical >= minLexicalScore ||
+        (minLexicalScore <= 0 && minMatchedTerms <= 0) ||
+        (lex.score >= minLexicalScore && lex.matchedTerms >= minMatchedTerms) ||
         dense >= minDenseFallback;
 
       if (score >= minScore && passesLexicalOrDenseFallback) {

@@ -27,6 +27,7 @@ export interface AskOptions {
   mode?: RetrievalMode;
   minScore?: number;
   minLexicalScore?: number;
+  minMatchedTerms?: number;
   minDenseFallback?: number;
   vectorWeight?: number;
 }
@@ -115,6 +116,7 @@ export async function askQuestion(
     vectorWeight: options.vectorWeight ?? 0.55,
     minScore: options.minScore ?? DEFAULT_MIN_SCORE,
     minLexicalScore: options.minLexicalScore ?? 0.05,
+    minMatchedTerms: options.minMatchedTerms ?? 0,
     minDenseFallback: options.minDenseFallback ?? 0.8,
   });
 
@@ -125,12 +127,9 @@ export async function askQuestion(
   const context = matches
     .map((m) => `[${m.filePath}:${m.startLine}-${m.endLine}]\n${m.content}`)
     .join('\n\n');
+  const primaryCite = `[${matches[0]!.filePath}:${matches[0]!.startLine}-${matches[0]!.endLine}]`;
   const prompt =
-    'You are a precise technical assistant. Answer using ONLY the context snippets below.\n' +
-    'Rules:\n' +
-    '1. Always include the exact source tag in brackets like [filename:start-end] (example: [auth-security.md:1-14]).\n' +
-    '2. Copy exact identifier names, numbers, thresholds, and HTTP status codes verbatim from the context.\n' +
-    '3. Keep the answer concise (1-3 sentences). If the context does not contain the answer, reply "Insufficient context."\n\n' +
+    `Answer the question directly using only the context below. Include every exact number, identifier, and status code mentioned, and include the citation ${primaryCite} in your answer.\n\n` +
     `Context:\n${context}\n\nQuestion: ${cleanQ}\nAnswer:`;
 
   const answer = await llm.generate(prompt, chatModel);

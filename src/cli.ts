@@ -45,6 +45,9 @@ async function main(): Promise<number> {
                 ? `refusal=${r.refusalCorrect ? 'PASS' : 'FAIL'} (top=${r.retrievedFiles[0] ?? 'none'}, score=${r.topScore})`
                 : `hit@1=${r.hitAt1 ? 'YES' : 'NO'} cited=${r.citedExpectedFile ? 'YES' : 'NO'} facts=${r.factsGrounded ? 'YES' : 'NO'} (${r.retrievedFiles[0] ?? 'none'})`;
             console.error(`[${mode} ${idx}/${total}] ${r.id} -> ${status} [${r.latencyMs}ms]`);
+            if (r.expectedFile !== null && (!r.citedExpectedFile || !r.factsGrounded) && r.answerPreview) {
+              console.error(`   preview: ${r.answerPreview}`);
+            }
           }
         : undefined,
     );

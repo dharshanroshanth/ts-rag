@@ -31,6 +31,7 @@ export interface EvalCaseResult {
   factsGrounded: boolean;
   refusalCorrect: boolean;
   latencyMs: number;
+  answerPreview?: string;
 }
 
 export interface EvalSummary {
@@ -126,6 +127,7 @@ export async function runEvalSuite(
     mode?: RetrievalMode;
     minScore?: number;
     minLexicalScore?: number;
+    minMatchedTerms?: number;
     minDenseFallback?: number;
     topK?: number;
     vectorWeight?: number;
@@ -135,6 +137,7 @@ export async function runEvalSuite(
   const mode: RetrievalMode = options.mode ?? 'hybrid';
   const minScore = options.minScore ?? (mode === 'hybrid' ? 0.35 : 0);
   const minLexicalScore = options.minLexicalScore ?? (mode === 'hybrid' ? 0.14 : 0);
+  const minMatchedTerms = options.minMatchedTerms ?? (mode === 'hybrid' ? 2 : 0);
   const minDenseFallback = options.minDenseFallback ?? (mode === 'hybrid' ? 0.78 : 1.0);
   const topK = options.topK ?? 3;
   const vectorWeight = options.vectorWeight ?? 0.55;
@@ -151,6 +154,7 @@ export async function runEvalSuite(
         mode,
         minScore,
         minLexicalScore,
+        minMatchedTerms,
         minDenseFallback,
         vectorWeight,
       });
@@ -201,6 +205,7 @@ export async function runEvalSuite(
           factsGrounded,
           refusalCorrect: !refused,
           latencyMs,
+          answerPreview: res.answer.replace(/\s+/g, ' ').slice(0, 90),
         };
       }
       caseResults.push(result);
@@ -254,6 +259,7 @@ export async function compareBaselineAndTuned(
     mode: 'hybrid',
     minScore: 0.35,
     minLexicalScore: 0.14,
+    minMatchedTerms: 2,
     minDenseFallback: 0.78,
     vectorWeight: 0.55,
     topK,
