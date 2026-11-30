@@ -108,6 +108,21 @@ describe('ts-rag', () => {
     try {
       const h = await fetch(`http://127.0.0.1:${port}/health`);
       expect(h.status).toBe(200);
+      expect(h.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(h.headers.get('x-frame-options')).toBe('DENY');
+
+      const ui = await fetch(`http://127.0.0.1:${port}/`);
+      expect(ui.status).toBe(200);
+      expect(ui.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+      const html = await ui.text();
+      expect(html).not.toContain('innerHTML');
+
+      const oversized = await fetch(`http://127.0.0.1:${port}/api/ask`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: 'a'.repeat(70_000) }),
+      });
+      expect(oversized.status).toBe(413);
 
       fs.writeFileSync(path.join(tmp, 'hello.md'), 'hello');
       const idx = await fetch(`http://127.0.0.1:${port}/api/index`, {

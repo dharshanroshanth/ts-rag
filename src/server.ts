@@ -3,6 +3,24 @@ import { CHAT_MODEL, askQuestion, indexDirectory } from './engine.js';
 import { type LLMClient, OllamaClient, OllamaUnavailableError } from './ollama.js';
 import { VectorStore } from './store.js';
 
+const MAX_JSON_BODY_BYTES = 64 * 1024;
+
+const SECURITY_HEADERS: Record<string, string> = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+};
+
+const HTML_CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'";
+
+class PayloadTooLargeError extends Error {
+  constructor(limitBytes: number) {
+    super(`Request body exceeds ${limitBytes} bytes.`);
+    this.name = 'PayloadTooLargeError';
+  }
+}
+
 const UI_HTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -22,11 +40,11 @@ const UI_HTML = `<!doctype html>
   <h2>Local RAG Search (TypeScript + Node SQLite + Ollama)</h2>
   <div class="row">
     <input id="dir" placeholder="Folder path to index (e.g. ../sample-docs)" />
-    <button onclick="doIndex()">Index</button>
+    <button id="index-btn" type="button">Index</button>
   </div>
   <div class="row">
     <input id="q" placeholder="Ask a question about your indexed files..." />
-    <button onclick="doAsk()">Ask</button>
+    <button id="ask-btn" type="button">Ask</button>
   </div>
   <pre id="out">Ready.</pre>
   <div id="srcs"></div>
@@ -41,26 +59,68 @@ async function doAsk() {
   const out = document.getElementById('out');
   const srcs = document.getElementById('srcs');
   out.textContent = 'Thinking...';
-  srcs.innerHTML = '';
+  srcs.replaceChildren();
   const r = await fetch('/api/ask', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ question: document.getElementById('q').value }) });
   const data = await r.json();
   if (!r.ok) { out.textContent = data.detail || JSON.stringify(data); return; }
   out.textContent = data.answer;
-  srcs.innerHTML = (data.sources || []).map(s => \`<div class="src">[\${s.filePath}:\${s.startLine}-\${s.endLine}] (score \${s.score.toFixed(3)})</div>\`).join('');
+  const items = (data.sources || []).map((s) => {
+    const row = document.createElement('div');
+    row.className = 'src';
+    const score = typeof s.score === 'number' ? s.score.toFixed(3) : '0.000';
+    row.textContent = '[' + s.filePath + ':' + s.startLine + '-' + s.endLine + '] (score ' + score + ')';
+    return row;
+  });
+  srcs.replaceChildren(...items);
 }
+document.getElementById('index-btn').addEventListener('click', doIndex);
+document.getElementById('ask-btn').addEventListener('click', doAsk);
 </script>
 </body>
 </html>`;
 
-async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+async function readJsonBody(
+  req: http.IncomingMessage,
+  maxBytes = MAX_JSON_BODY_BYTES,
+): Promise<Record<string, unknown>> {
+  const contentLength = Number(req.headers['content-length']);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    req.resume();
+    throw new PayloadTooLargeError(maxBytes);
+  }
+
   const chunks: Buffer[] = [];
-  for await (const c of req) chunks.push(c as Buffer);
-  const raw = Buffer.concat(chunks).toString('utf8');
-  return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  let totalBytes = 0;
+  for await (const c of req) {
+    const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+    totalBytes += buf.byteLength;
+    if (totalBytes > maxBytes) {
+      req.resume();
+      throw new PayloadTooLargeError(maxBytes);
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Request body must be a JSON object.');
+  }
+  return parsed as Record<string, unknown>;
 }
 
-function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
-  res.writeHead(status, { 'Content-Type': 'application/json' });
+function sendJson(
+  res: http.ServerResponse,
+  status: number,
+  payload: unknown,
+  closeConnection = false,
+): void {
+  res.writeHead(status, {
+    ...SECURITY_HEADERS,
+    'Content-Type': 'application/json',
+    'Cache-Control': 'no-store',
+    ...(closeConnection ? { Connection: 'close' } : {}),
+  });
   res.end(JSON.stringify(payload));
 }
 
@@ -72,7 +132,11 @@ export function createServer(dbPath = '.ts-rag.db', llm?: LLMClient): http.Serve
     const method = req.method ?? 'GET';
 
     if (method === 'GET' && url === '/') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': HTML_CSP,
+      });
       res.end(UI_HTML);
       return;
     }
@@ -104,7 +168,9 @@ export function createServer(dbPath = '.ts-rag.db', llm?: LLMClient): http.Serve
 
       sendJson(res, 404, { detail: 'Not Found' });
     } catch (err) {
-      if (err instanceof OllamaUnavailableError) {
+      if (err instanceof PayloadTooLargeError) {
+        sendJson(res, 413, { detail: err.message }, true);
+      } else if (err instanceof OllamaUnavailableError) {
         sendJson(res, 503, { detail: err.message });
       } else {
         sendJson(res, 400, { detail: err instanceof Error ? err.message : String(err) });
