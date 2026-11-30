@@ -26,7 +26,16 @@ export interface AnswerResult {
 export interface AskOptions {
   mode?: RetrievalMode;
   minScore?: number;
+  minLexicalScore?: number;
+  minDenseFallback?: number;
   vectorWeight?: number;
+}
+
+function formatForEmbedding(text: string, kind: 'document' | 'query', embedModel: string): string {
+  if (embedModel.startsWith('nomic-embed-text')) {
+    return `${kind === 'document' ? 'search_document' : 'search_query'}: ${text}`;
+  }
+  return text;
 }
 
 export async function indexDirectory(
@@ -59,7 +68,12 @@ export async function indexDirectory(
 
     const chunks = chunkLines(rel, text);
     const embeddings =
-      chunks.length > 0 ? await llm.embed(chunks.map((c) => c.content), embedModel) : [];
+      chunks.length > 0
+        ? await llm.embed(
+            chunks.map((c) => formatForEmbedding(c.content, 'document', embedModel)),
+            embedModel,
+          )
+        : [];
     store.upsertFile(rel, digest, chunks, embeddings);
     indexedFiles += 1;
   }
@@ -91,7 +105,7 @@ export async function askQuestion(
     return { answer: 'No indexed chunks found. Run index first.', sources: [], refused: true };
   }
 
-  const [queryEmb] = await llm.embed([cleanQ], embedModel);
+  const [queryEmb] = await llm.embed([formatForEmbedding(cleanQ, 'query', embedModel)], embedModel);
   if (!queryEmb) {
     throw new Error('Failed to embed question.');
   }
@@ -100,6 +114,8 @@ export async function askQuestion(
     queryText: cleanQ,
     vectorWeight: options.vectorWeight ?? 0.55,
     minScore: options.minScore ?? DEFAULT_MIN_SCORE,
+    minLexicalScore: options.minLexicalScore ?? 0.05,
+    minDenseFallback: options.minDenseFallback ?? 0.8,
   });
 
   if (matches.length === 0) {
@@ -110,8 +126,11 @@ export async function askQuestion(
     .map((m) => `[${m.filePath}:${m.startLine}-${m.endLine}]\n${m.content}`)
     .join('\n\n');
   const prompt =
-    'Answer the question strictly using the provided context snippets. ' +
-    'Cite exact [file:start-end] sources. If the context does not contain the answer, say so.\n\n' +
+    'You are a precise technical assistant. Answer using ONLY the context snippets below.\n' +
+    'Rules:\n' +
+    '1. Always include the exact source tag in brackets like [filename:start-end] (example: [auth-security.md:1-14]).\n' +
+    '2. Copy exact identifier names, numbers, thresholds, and HTTP status codes verbatim from the context.\n' +
+    '3. Keep the answer concise (1-3 sentences). If the context does not contain the answer, reply "Insufficient context."\n\n' +
     `Context:\n${context}\n\nQuestion: ${cleanQ}\nAnswer:`;
 
   const answer = await llm.generate(prompt, chatModel);

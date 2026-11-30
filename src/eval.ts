@@ -122,10 +122,20 @@ export async function runEvalSuite(
   corpusDir: string,
   dataset: EvalDataset,
   llm: LLMClient = new BenchmarkLLMClient(),
-  options: { mode?: RetrievalMode; minScore?: number; topK?: number; vectorWeight?: number } = {},
+  options: {
+    mode?: RetrievalMode;
+    minScore?: number;
+    minLexicalScore?: number;
+    minDenseFallback?: number;
+    topK?: number;
+    vectorWeight?: number;
+    onCaseDone?: (result: EvalCaseResult, index: number, total: number, mode: RetrievalMode) => void;
+  } = {},
 ): Promise<EvalSummary> {
   const mode: RetrievalMode = options.mode ?? 'hybrid';
-  const minScore = options.minScore ?? (mode === 'hybrid' ? 0.2 : 0);
+  const minScore = options.minScore ?? (mode === 'hybrid' ? 0.35 : 0);
+  const minLexicalScore = options.minLexicalScore ?? (mode === 'hybrid' ? 0.14 : 0);
+  const minDenseFallback = options.minDenseFallback ?? (mode === 'hybrid' ? 0.78 : 1.0);
   const topK = options.topK ?? 3;
   const vectorWeight = options.vectorWeight ?? 0.55;
 
@@ -134,11 +144,14 @@ export async function runEvalSuite(
     await indexDirectory(corpusDir, store, llm);
 
     const caseResults: EvalCaseResult[] = [];
-    for (const c of dataset.cases) {
+    for (let i = 0; i < dataset.cases.length; i++) {
+      const c = dataset.cases[i]!;
       const t0 = performance.now();
       const res = await askQuestion(c.question, store, llm, topK, undefined, undefined, {
         mode,
         minScore,
+        minLexicalScore,
+        minDenseFallback,
         vectorWeight,
       });
       const latencyMs = Number((performance.now() - t0).toFixed(3));
@@ -147,9 +160,10 @@ export async function runEvalSuite(
       const topScore = res.sources[0]?.score ?? 0;
       const refused = Boolean(res.refused);
 
+      let result: EvalCaseResult;
       if (c.expectRefusal) {
         const refusalCorrect = refused && retrievedFiles.length === 0;
-        caseResults.push({
+        result = {
           id: c.id,
           expectedFile: c.expectedFile,
           retrievedFiles,
@@ -162,34 +176,35 @@ export async function runEvalSuite(
           factsGrounded: false,
           refusalCorrect,
           latencyMs,
-        });
-        continue;
+        };
+      } else {
+        const rankIdx = c.expectedFile ? retrievedFiles.indexOf(c.expectedFile) : -1;
+        const hitAt1 = rankIdx === 0;
+        const hitAtK = rankIdx >= 0;
+        const reciprocalRank = rankIdx >= 0 ? 1 / (rankIdx + 1) : 0;
+        const citedExpectedFile = Boolean(c.expectedFile && res.answer.includes(`[${c.expectedFile}:`));
+        const answerLow = res.answer.toLowerCase();
+        const factsGrounded =
+          c.expectedTerms.length === 0 ||
+          c.expectedTerms.every((term) => answerLow.includes(term.toLowerCase()));
+
+        result = {
+          id: c.id,
+          expectedFile: c.expectedFile,
+          retrievedFiles,
+          topScore: Number(topScore.toFixed(4)),
+          refused,
+          hitAt1,
+          hitAtK,
+          reciprocalRank,
+          citedExpectedFile,
+          factsGrounded,
+          refusalCorrect: !refused,
+          latencyMs,
+        };
       }
-
-      const rankIdx = c.expectedFile ? retrievedFiles.indexOf(c.expectedFile) : -1;
-      const hitAt1 = rankIdx === 0;
-      const hitAtK = rankIdx >= 0;
-      const reciprocalRank = rankIdx >= 0 ? 1 / (rankIdx + 1) : 0;
-      const citedExpectedFile = Boolean(c.expectedFile && res.answer.includes(`[${c.expectedFile}:`));
-      const answerLow = res.answer.toLowerCase();
-      const factsGrounded =
-        c.expectedTerms.length === 0 ||
-        c.expectedTerms.every((term) => answerLow.includes(term.toLowerCase()));
-
-      caseResults.push({
-        id: c.id,
-        expectedFile: c.expectedFile,
-        retrievedFiles,
-        topScore: Number(topScore.toFixed(4)),
-        refused,
-        hitAt1,
-        hitAtK,
-        reciprocalRank,
-        citedExpectedFile,
-        factsGrounded,
-        refusalCorrect: !refused,
-        latencyMs,
-      });
+      caseResults.push(result);
+      options.onCaseDone?.(result, i + 1, dataset.cases.length, mode);
     }
 
     const answerable = caseResults.filter((_, idx) => !dataset.cases[idx]?.expectRefusal);
@@ -226,17 +241,23 @@ export async function compareBaselineAndTuned(
   dataset: EvalDataset,
   llm: LLMClient = new BenchmarkLLMClient(),
   topK = 3,
+  onCaseDone?: (result: EvalCaseResult, index: number, total: number, mode: RetrievalMode) => void,
 ): Promise<EvalComparison> {
   const baselineDense = await runEvalSuite(corpusDir, dataset, llm, {
     mode: 'dense',
     minScore: 0,
+    minLexicalScore: 0,
     topK,
+    onCaseDone,
   });
   const tunedHybrid = await runEvalSuite(corpusDir, dataset, llm, {
     mode: 'hybrid',
     minScore: 0.35,
+    minLexicalScore: 0.14,
+    minDenseFallback: 0.78,
     vectorWeight: 0.55,
     topK,
+    onCaseDone,
   });
   return { baselineDense, tunedHybrid };
 }

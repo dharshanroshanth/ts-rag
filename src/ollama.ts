@@ -59,6 +59,10 @@ export class OllamaClient implements LLMClient {
       model,
       prompt,
       stream: false,
+      options: {
+        temperature: 0,
+        num_predict: 256,
+      },
     });
     if (typeof data.response !== 'string') {
       throw new OllamaUnavailableError('Unexpected /api/generate response shape from Ollama.');

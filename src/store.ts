@@ -18,16 +18,24 @@ export interface SearchOptions {
   queryText?: string;
   vectorWeight?: number;
   minScore?: number;
+  minLexicalScore?: number;
+  minDenseFallback?: number;
 }
+
+const STOPWORDS = new Set([
+  'the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'can', 'her', 'was', 'one', 'our',
+  'out', 'has', 'had', 'how', 'what', 'when', 'where', 'which', 'who', 'why', 'this', 'that',
+  'with', 'from', 'into', 'your', 'does', 'must', 'used', 'using', 'ts', 'md', 'py',
+]);
 
 export function tokenizeForSearch(text: string): string[] {
   const expanded = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
   const rawTokens = expanded.match(/[a-z0-9_]+(?:[.-][a-z0-9_]+)*/g) ?? [];
   const out: string[] = [];
   for (const tok of rawTokens) {
-    if (tok.length < 2) continue;
+    if (tok.length < 2 || STOPWORDS.has(tok)) continue;
     out.push(tok);
-    const parts = tok.split(/[_.\/-]+/).filter((p) => p.length >= 2);
+    const parts = tok.split(/[_.\/-]+/).filter((p) => p.length >= 2 && !STOPWORDS.has(p));
     if (parts.length > 1) {
       for (const p of parts) out.push(p);
     }
@@ -199,6 +207,8 @@ export class VectorStore {
     const mode: RetrievalMode = options.mode ?? (queryText ? 'hybrid' : 'dense');
     const vectorWeight = options.vectorWeight ?? 0.55;
     const minScore = options.minScore ?? 0;
+    const minLexicalScore = options.minLexicalScore ?? 0;
+    const minDenseFallback = options.minDenseFallback ?? 1.0;
 
     const lexicalScores =
       mode === 'hybrid' && queryText
@@ -215,12 +225,17 @@ export class VectorStore {
         0,
         cosineSimilarity(queryEmbedding, JSON.parse(r.embedding_json) as number[]),
       );
+      const lexical = lexicalScores[i] ?? 0;
       const score =
-        mode === 'hybrid'
-          ? vectorWeight * dense + (1 - vectorWeight) * (lexicalScores[i] ?? 0)
-          : dense;
+        mode === 'hybrid' ? vectorWeight * dense + (1 - vectorWeight) * lexical : dense;
 
-      if (score >= minScore) {
+      const passesLexicalOrDenseFallback =
+        mode !== 'hybrid' ||
+        minLexicalScore <= 0 ||
+        lexical >= minLexicalScore ||
+        dense >= minDenseFallback;
+
+      if (score >= minScore && passesLexicalOrDenseFallback) {
         scored.push({
           filePath: r.file_path,
           startLine: r.start_line,

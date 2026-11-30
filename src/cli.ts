@@ -30,9 +30,24 @@ async function main(): Promise<number> {
     const datasetPath = path.resolve(readFlag(rest, '--dataset', 'eval/dataset.json'));
     const topK = Number(readFlag(rest, '--top-k', '3'));
     const useOllama = rest.includes('--ollama');
+    const verbose = rest.includes('--verbose') || useOllama;
     const dataset = loadEvalDataset(datasetPath);
     const evalClient = useOllama ? llm : new BenchmarkLLMClient();
-    const report = await compareBaselineAndTuned(corpusDir, dataset, evalClient, topK);
+    const report = await compareBaselineAndTuned(
+      corpusDir,
+      dataset,
+      evalClient,
+      topK,
+      verbose
+        ? (r, idx, total, mode) => {
+            const status =
+              r.expectedFile === null
+                ? `refusal=${r.refusalCorrect ? 'PASS' : 'FAIL'} (top=${r.retrievedFiles[0] ?? 'none'}, score=${r.topScore})`
+                : `hit@1=${r.hitAt1 ? 'YES' : 'NO'} cited=${r.citedExpectedFile ? 'YES' : 'NO'} facts=${r.factsGrounded ? 'YES' : 'NO'} (${r.retrievedFiles[0] ?? 'none'})`;
+            console.error(`[${mode} ${idx}/${total}] ${r.id} -> ${status} [${r.latencyMs}ms]`);
+          }
+        : undefined,
+    );
     const stripCases = (s: typeof report.baselineDense) => ({
       mode: s.mode,
       minScore: s.minScore,
