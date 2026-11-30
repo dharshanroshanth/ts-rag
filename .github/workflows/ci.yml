@@ -27,8 +27,11 @@ jobs:
       - name: Typecheck & build
         run: pnpm build
 
-      - name: Run unit & HTTP API tests
+      - name: Run unit, HTTP API & AI Eval tests
         run: pnpm test
+
+      - name: Print AI Eval A/B benchmark report
+        run: node dist/cli.js eval
 
       - name: Install Playwright Chromium
         run: pnpm exec playwright install chromium --with-deps

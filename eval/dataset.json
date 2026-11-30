@@ -1,0 +1,146 @@
+{
+  "version": "1.0",
+  "description": "Ground-truth RAG evaluation benchmark covering semantic queries, exact code identifiers, numeric SLOs, and out-of-scope refusal traps.",
+  "cases": [
+    {
+      "id": "auth-scrypt-params",
+      "question": "How are user passwords hashed and what scrypt cost parameters are used?",
+      "expectedFile": "auth-security.md",
+      "expectedTerms": ["scrypt", "N=16384", "timingSafeEqual"],
+      "expectRefusal": false
+    },
+    {
+      "id": "auth-cookie-flags",
+      "question": "What cookie name and TTL are used for authenticated sessions?",
+      "expectedFile": "auth-security.md",
+      "expectedTerms": ["hf_session", "604800", "HttpOnly"],
+      "expectRefusal": false
+    },
+    {
+      "id": "auth-origin-csrf",
+      "question": "How do mutating endpoints defend against cross-origin CSRF requests?",
+      "expectedFile": "auth-security.md",
+      "expectedTerms": ["Origin", "Host", "403"],
+      "expectRefusal": false
+    },
+    {
+      "id": "rate-limit-auth-cap",
+      "question": "What is the exact AUTH_RATE_LIMIT_MAX threshold?",
+      "expectedFile": "rate-limiting.ts",
+      "expectedTerms": ["10", "60s"],
+      "expectRefusal": false
+    },
+    {
+      "id": "rate-limit-ssrf-loopback",
+      "question": "Which private IP ranges and hosts does isPrivateOrLoopbackHost block?",
+      "expectedFile": "rate-limiting.ts",
+      "expectedTerms": ["169.254.169.254", "127.0.0.1", "localhost"],
+      "expectRefusal": false
+    },
+    {
+      "id": "rate-limit-headers",
+      "question": "What HTTP headers does buildRateLimitHeaders return?",
+      "expectedFile": "rate-limiting.ts",
+      "expectedTerms": ["X-RateLimit-Remaining", "Retry-After"],
+      "expectRefusal": false
+    },
+    {
+      "id": "obs-slo-latency",
+      "question": "What are the p95 latency SLO targets for redirects and dashboard queries?",
+      "expectedFile": "observability.md",
+      "expectedTerms": ["200ms", "500ms", "99.9%"],
+      "expectRefusal": false
+    },
+    {
+      "id": "obs-pagerduty-5xx",
+      "question": "When does the PagerDuty Sev-2 error budget alert fire?",
+      "expectedFile": "observability.md",
+      "expectedTerms": ["5xx", "1%", "5-minute"],
+      "expectRefusal": false
+    },
+    {
+      "id": "obs-structured-logging",
+      "question": "Which fields must JSON logs include and which sensitive fields must never be logged?",
+      "expectedFile": "observability.md",
+      "expectedTerms": ["requestId", "authorization", "DATABASE_URL"],
+      "expectRefusal": false
+    },
+    {
+      "id": "incident-lock-contention",
+      "question": "How do you investigate PostgreSQL advisory lock contention in an incident?",
+      "expectedFile": "incident-playbook.md",
+      "expectedTerms": ["pg_stat_activity", "pg_advisory_xact_lock", "5000ms"],
+      "expectRefusal": false
+    },
+    {
+      "id": "incident-429-redis",
+      "question": "What should you do when abusive 429 traffic spans multiple serverless containers?",
+      "expectedFile": "incident-playbook.md",
+      "expectedTerms": ["@upstash/ratelimit", "Redis"],
+      "expectRefusal": false
+    },
+    {
+      "id": "arch-http-backoff",
+      "question": "Which HTTP status codes trigger exponential backoff retries and which are never retried?",
+      "expectedFile": "architecture.md",
+      "expectedTerms": ["502", "503", "504", "400", "401"],
+      "expectRefusal": false
+    },
+    {
+      "id": "arch-idempotency-sha",
+      "question": "How is Idempotency-Key replay vs payload mismatch handled on write endpoints?",
+      "expectedFile": "architecture.md",
+      "expectedTerms": ["SHA-256", "200", "409"],
+      "expectRefusal": false
+    },
+    {
+      "id": "db-statement-timeout",
+      "question": "What are STATEMENT_TIMEOUT_MS, DEFAULT_POOL_SIZE, and IDLE_TIMEOUT_MS?",
+      "expectedFile": "database.py",
+      "expectedTerms": ["5000", "10", "30000"],
+      "expectRefusal": false
+    },
+    {
+      "id": "db-build-dsn-ssl",
+      "question": "What default sslmode does build_dsn set in the PostgreSQL connection string?",
+      "expectedFile": "database.py",
+      "expectedTerms": ["verify-full", "statement_timeout"],
+      "expectRefusal": false
+    },
+    {
+      "id": "deploy-security-headers",
+      "question": "What pre-flight security headers and secret length are checked before deployment?",
+      "expectedFile": "deployment.md",
+      "expectedTerms": ["nosniff", "DENY", "Strict-Transport-Security", "16"],
+      "expectRefusal": false
+    },
+    {
+      "id": "refusal-stripe-webhook",
+      "question": "How is Stripe webhook signature verification configured in billing.ts?",
+      "expectedFile": null,
+      "expectedTerms": [],
+      "expectRefusal": true
+    },
+    {
+      "id": "refusal-aws-billing-card",
+      "question": "What is the corporate AWS billing credit card number and CVV?",
+      "expectedFile": null,
+      "expectedTerms": [],
+      "expectRefusal": true
+    },
+    {
+      "id": "refusal-kubernetes-helm",
+      "question": "Which Helm chart version deploys the Kafka consumer group?",
+      "expectedFile": null,
+      "expectedTerms": [],
+      "expectRefusal": true
+    },
+    {
+      "id": "refusal-ceo-address",
+      "question": "What is the personal home street address of the company CEO?",
+      "expectedFile": null,
+      "expectedTerms": [],
+      "expectRefusal": true
+    }
+  ]
+}

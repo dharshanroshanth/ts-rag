@@ -1,4 +1,6 @@
+import path from 'node:path';
 import { CHAT_MODEL, askQuestion, indexDirectory } from './engine.js';
+import { BenchmarkLLMClient, compareBaselineAndTuned, loadEvalDataset } from './eval.js';
 import { OllamaClient } from './ollama.js';
 import { createServer } from './server.js';
 import { VectorStore } from './store.js';
@@ -20,6 +22,42 @@ async function main(): Promise<number> {
     server.listen(port, '127.0.0.1', () => {
       console.log(`ts-rag listening on http://127.0.0.1:${port}`);
     });
+    return 0;
+  }
+
+  if (cmd === 'eval') {
+    const corpusDir = path.resolve(readFlag(rest, '--corpus', 'eval/corpus'));
+    const datasetPath = path.resolve(readFlag(rest, '--dataset', 'eval/dataset.json'));
+    const topK = Number(readFlag(rest, '--top-k', '3'));
+    const useOllama = rest.includes('--ollama');
+    const dataset = loadEvalDataset(datasetPath);
+    const evalClient = useOllama ? llm : new BenchmarkLLMClient();
+    const report = await compareBaselineAndTuned(corpusDir, dataset, evalClient, topK);
+    const stripCases = (s: typeof report.baselineDense) => ({
+      mode: s.mode,
+      minScore: s.minScore,
+      topK: s.topK,
+      totalCases: s.totalCases,
+      recallAt1: s.recallAt1,
+      recallAtK: s.recallAtK,
+      mrr: s.mrr,
+      citationAccuracy: s.citationAccuracy,
+      factGroundingRate: s.factGroundingRate,
+      refusalAccuracy: s.refusalAccuracy,
+      p50Ms: s.p50Ms,
+      p95Ms: s.p95Ms,
+    });
+    console.log(
+      JSON.stringify(
+        {
+          runner: useOllama ? 'ollama' : 'offline-benchmark',
+          baselineDense: stripCases(report.baselineDense),
+          tunedHybrid: stripCases(report.tunedHybrid),
+        },
+        null,
+        2,
+      ),
+    );
     return 0;
   }
 
@@ -48,7 +86,7 @@ async function main(): Promise<number> {
       return 0;
     }
 
-    throw new Error('Usage: ts-rag <index|ask|serve> ...');
+    throw new Error('Usage: ts-rag <index|ask|serve|eval> ...');
   } catch (err) {
     console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
     return 1;

@@ -11,6 +11,69 @@ export interface RankedChunk {
   score: number;
 }
 
+export type RetrievalMode = 'dense' | 'hybrid';
+
+export interface SearchOptions {
+  mode?: RetrievalMode;
+  queryText?: string;
+  vectorWeight?: number;
+  minScore?: number;
+}
+
+export function tokenizeForSearch(text: string): string[] {
+  const expanded = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
+  const rawTokens = expanded.match(/[a-z0-9_]+(?:[.-][a-z0-9_]+)*/g) ?? [];
+  const out: string[] = [];
+  for (const tok of rawTokens) {
+    if (tok.length < 2) continue;
+    out.push(tok);
+    const parts = tok.split(/[_.\/-]+/).filter((p) => p.length >= 2);
+    if (parts.length > 1) {
+      for (const p of parts) out.push(p);
+    }
+  }
+  return out;
+}
+
+function computeBm25Scores(queryTokens: string[], docs: string[]): number[] {
+  if (queryTokens.length === 0 || docs.length === 0) {
+    return docs.map(() => 0);
+  }
+  const uniqueQuery = [...new Set(queryTokens)];
+  const tokenizedDocs = docs.map((d) => tokenizeForSearch(d));
+  const avgLen =
+    tokenizedDocs.reduce((acc, d) => acc + d.length, 0) / Math.max(1, tokenizedDocs.length);
+  const k1 = 1.5;
+  const b = 0.75;
+
+  const df = new Map<string, number>();
+  for (const qt of uniqueQuery) {
+    let count = 0;
+    for (const dt of tokenizedDocs) {
+      if (dt.includes(qt)) count += 1;
+    }
+    df.set(qt, count);
+  }
+
+  return tokenizedDocs.map((dt) => {
+    if (dt.length === 0) return 0;
+    const tf = new Map<string, number>();
+    for (const t of dt) tf.set(t, (tf.get(t) ?? 0) + 1);
+
+    let score = 0;
+    for (const qt of uniqueQuery) {
+      const freq = tf.get(qt) ?? 0;
+      if (freq === 0) continue;
+      const docFreq = df.get(qt) ?? 0;
+      const idf = Math.log(1 + (docs.length - docFreq + 0.5) / (docFreq + 0.5));
+      const denom = freq + k1 * (1 - b + b * (dt.length / Math.max(1, avgLen)));
+      score += idf * ((freq * (k1 + 1)) / denom);
+    }
+    // Bounded saturation keeps irrelevant docs near 0 instead of inflating by max-norm.
+    return score / (score + 2.0);
+  });
+}
+
 export function cosineSimilarity(a: number[], b: number[]): number {
   if (a.length === 0 || a.length !== b.length) return 0;
   let dot = 0;
@@ -121,7 +184,7 @@ export class VectorStore {
     return Number(row.cnt);
   }
 
-  search(queryEmbedding: number[], topK = 4): RankedChunk[] {
+  search(queryEmbedding: number[], topK = 4, options: SearchOptions = {}): RankedChunk[] {
     const rows = this.db
       .prepare('SELECT file_path, start_line, end_line, content, embedding_json FROM chunks')
       .all() as Array<{
@@ -132,13 +195,42 @@ export class VectorStore {
       embedding_json: string;
     }>;
 
-    const scored: RankedChunk[] = rows.map((r) => ({
-      filePath: r.file_path,
-      startLine: r.start_line,
-      endLine: r.end_line,
-      content: r.content,
-      score: cosineSimilarity(queryEmbedding, JSON.parse(r.embedding_json) as number[]),
-    }));
+    const queryText = options.queryText?.trim() ?? '';
+    const mode: RetrievalMode = options.mode ?? (queryText ? 'hybrid' : 'dense');
+    const vectorWeight = options.vectorWeight ?? 0.55;
+    const minScore = options.minScore ?? 0;
+
+    const lexicalScores =
+      mode === 'hybrid' && queryText
+        ? computeBm25Scores(
+            tokenizeForSearch(queryText),
+            rows.map((r) => `${r.file_path}\n${r.content}`),
+          )
+        : rows.map(() => 0);
+
+    const scored: RankedChunk[] = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i]!;
+      const dense = Math.max(
+        0,
+        cosineSimilarity(queryEmbedding, JSON.parse(r.embedding_json) as number[]),
+      );
+      const score =
+        mode === 'hybrid'
+          ? vectorWeight * dense + (1 - vectorWeight) * (lexicalScores[i] ?? 0)
+          : dense;
+
+      if (score >= minScore) {
+        scored.push({
+          filePath: r.file_path,
+          startLine: r.start_line,
+          endLine: r.end_line,
+          content: r.content,
+          score,
+        });
+      }
+    }
+
     scored.sort((a, b) => b.score - a.score);
     return scored.slice(0, Math.max(1, topK));
   }

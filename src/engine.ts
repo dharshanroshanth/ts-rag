@@ -1,10 +1,13 @@
 import path from 'node:path';
 import { chunkLines, iterSourceFiles, readUtf8Safe, sha256Text } from './chunker.js';
 import type { LLMClient } from './ollama.js';
-import { type RankedChunk, VectorStore } from './store.js';
+import { type RankedChunk, type RetrievalMode, VectorStore } from './store.js';
 
 export const EMBED_MODEL = 'nomic-embed-text';
 export const CHAT_MODEL = 'qwen2.5-coder:3b';
+export const DEFAULT_MIN_SCORE = 0.08;
+export const DEFAULT_REFUSAL_MESSAGE =
+  'Insufficient relevant context in indexed files to answer safely.';
 
 export interface IndexStats {
   indexedFiles: number;
@@ -17,6 +20,13 @@ export interface IndexStats {
 export interface AnswerResult {
   answer: string;
   sources: RankedChunk[];
+  refused?: boolean;
+}
+
+export interface AskOptions {
+  mode?: RetrievalMode;
+  minScore?: number;
+  vectorWeight?: number;
 }
 
 export async function indexDirectory(
@@ -71,20 +81,31 @@ export async function askQuestion(
   topK = 4,
   embedModel = EMBED_MODEL,
   chatModel = CHAT_MODEL,
+  options: AskOptions = {},
 ): Promise<AnswerResult> {
   const cleanQ = question.trim();
   if (!cleanQ) {
     throw new Error('Question must not be empty.');
   }
   if (store.chunkCount() === 0) {
-    return { answer: 'No indexed chunks found. Run index first.', sources: [] };
+    return { answer: 'No indexed chunks found. Run index first.', sources: [], refused: true };
   }
 
   const [queryEmb] = await llm.embed([cleanQ], embedModel);
   if (!queryEmb) {
     throw new Error('Failed to embed question.');
   }
-  const matches = store.search(queryEmb, topK);
+  const matches = store.search(queryEmb, topK, {
+    mode: options.mode ?? 'hybrid',
+    queryText: cleanQ,
+    vectorWeight: options.vectorWeight ?? 0.55,
+    minScore: options.minScore ?? DEFAULT_MIN_SCORE,
+  });
+
+  if (matches.length === 0) {
+    return { answer: DEFAULT_REFUSAL_MESSAGE, sources: [], refused: true };
+  }
+
   const context = matches
     .map((m) => `[${m.filePath}:${m.startLine}-${m.endLine}]\n${m.content}`)
     .join('\n\n');
@@ -94,5 +115,5 @@ export async function askQuestion(
     `Context:\n${context}\n\nQuestion: ${cleanQ}\nAnswer:`;
 
   const answer = await llm.generate(prompt, chatModel);
-  return { answer, sources: matches };
+  return { answer, sources: matches, refused: false };
 }
