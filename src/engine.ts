@@ -127,9 +127,12 @@ export async function askQuestion(
   const context = matches
     .map((m) => `[${m.filePath}:${m.startLine}-${m.endLine}]\n${m.content}`)
     .join('\n\n');
-  const primaryCite = `[${matches[0]!.filePath}:${matches[0]!.startLine}-${matches[0]!.endLine}]`;
   const prompt =
-    `Answer the question directly using only the context below. Include every exact number, identifier, and status code mentioned, and include the citation ${primaryCite} in your answer.\n\n` +
+    'Answer the question using ONLY the Context below. Quote exact identifiers, numbers, and status codes, and end with the [filename:start-end] citation from the Context.\n\n' +
+    'Example:\n' +
+    'Context:\n[example.md:1-2]\nRetry 503 responses after 200ms using `backoff()`.\n' +
+    'Question: What status triggers backoff?\n' +
+    'Answer: Status `503` triggers `backoff()` after `200ms`. [example.md:1-2]\n\n' +
     `Context:\n${context}\n\nQuestion: ${cleanQ}\nAnswer:`;
 
   const answer = await llm.generate(prompt, chatModel);
